@@ -15,7 +15,7 @@ the PDF itself, on the presenter's current slide and on every viewer.
 | Turn mouse zoom on or off | `Z`, or the eye button on the current slide |
 | Zoom | mouse wheel (at the cursor) while mouse zoom is on |
 | Pan | drag the slide while zoomed |
-| Zoom in / out from the keyboard | `+` / `-` (around the centre) |
+| Zoom in / out without the mouse | the **Zoom +** and **Zoom −** buttons in the bottom bar, or `+` / `-` (around the centre) |
 | Back to the whole slide | `0`, a double-click, or the "Zoom" item in the header |
 
 Changing slide goes back to the whole slide. The keys can be rebound in

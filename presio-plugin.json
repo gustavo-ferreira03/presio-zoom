@@ -3,19 +3,39 @@
   "presio": 1,
   "name": "zoom",
   "displayName": "Zoom",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "author": "gustavo-ferreira03",
   "description": "Zoom into the current slide with the mouse wheel or the keyboard, and pan by dragging. Every viewer screen follows the presenter's zoom.",
   "main": "index.html",
-  "surfaces": ["background", "slide"],
-  "activation": ["always"],
-  "permissions": ["deck"],
+  "surfaces": [
+    "background",
+    "slide"
+  ],
+  "activation": [
+    "always"
+  ],
+  "permissions": [
+    "deck"
+  ],
   "contributes": {
     "commands": [
-      { "id": "toggle", "title": "Zoom with the mouse on or off", "icon": "eye" },
-      { "id": "zoomIn", "title": "Zoom in" },
-      { "id": "zoomOut", "title": "Zoom out" },
-      { "id": "reset", "title": "Reset the zoom" }
+      {
+        "id": "toggle",
+        "title": "Zoom with the mouse on or off",
+        "icon": "eye"
+      },
+      {
+        "id": "zoomIn",
+        "title": "Zoom in"
+      },
+      {
+        "id": "zoomOut",
+        "title": "Zoom out"
+      },
+      {
+        "id": "reset",
+        "title": "Reset the zoom"
+      }
     ],
     "buttons": [
       {
@@ -24,15 +44,64 @@
         "label": "Zoom",
         "icon": "eye",
         "tooltip": "Zoom with the mouse: wheel to zoom, drag to pan, double-click to reset"
+      },
+      {
+        "command": "zoomOut",
+        "location": "controller.toolbar",
+        "label": "Zoom −",
+        "tooltip": "Zoom out"
+      },
+      {
+        "command": "zoomIn",
+        "location": "controller.toolbar",
+        "label": "Zoom +",
+        "tooltip": "Zoom in"
       }
     ],
     "keybindings": [
-      { "command": "toggle", "keys": [{ "key": "z" }] },
-      { "command": "zoomIn", "keys": [{ "key": "+" }, { "key": "=" }] },
-      { "command": "zoomOut", "keys": [{ "key": "-" }] },
-      { "command": "reset", "keys": [{ "key": "0" }] }
+      {
+        "command": "toggle",
+        "keys": [
+          {
+            "key": "z"
+          }
+        ]
+      },
+      {
+        "command": "zoomIn",
+        "keys": [
+          {
+            "key": "+"
+          },
+          {
+            "key": "="
+          }
+        ]
+      },
+      {
+        "command": "zoomOut",
+        "keys": [
+          {
+            "key": "-"
+          }
+        ]
+      },
+      {
+        "command": "reset",
+        "keys": [
+          {
+            "key": "0"
+          }
+        ]
+      }
     ],
-    "status": [{ "id": "level", "location": "controller.header", "tooltip": "The slide is zoomed on every screen. Click to reset." }],
+    "status": [
+      {
+        "id": "level",
+        "location": "controller.header",
+        "tooltip": "The slide is zoomed on every screen. Click to reset."
+      }
+    ],
     "settings": {
       "maxScale": {
         "type": "number",
