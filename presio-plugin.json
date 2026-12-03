@@ -1,0 +1,53 @@
+{
+  "$schema": "https://presio.ch/schema/plugin-manifest.schema.json",
+  "presio": 1,
+  "name": "zoom",
+  "displayName": "Zoom",
+  "version": "0.1.0",
+  "author": "gustavo-ferreira03",
+  "description": "Zoom into the current slide with the mouse wheel or the keyboard, and pan by dragging. Every viewer screen follows the presenter's zoom.",
+  "main": "index.html",
+  "surfaces": ["background", "slide"],
+  "activation": ["always"],
+  "permissions": ["deck"],
+  "contributes": {
+    "commands": [
+      { "id": "toggle", "title": "Zoom with the mouse on or off", "icon": "eye" },
+      { "id": "zoomIn", "title": "Zoom in" },
+      { "id": "zoomOut", "title": "Zoom out" },
+      { "id": "reset", "title": "Reset the zoom" }
+    ],
+    "buttons": [
+      {
+        "command": "toggle",
+        "location": "controller.currentSlide",
+        "label": "Zoom",
+        "icon": "eye",
+        "tooltip": "Zoom with the mouse: wheel to zoom, drag to pan, double-click to reset"
+      }
+    ],
+    "keybindings": [
+      { "command": "toggle", "keys": [{ "key": "z" }] },
+      { "command": "zoomIn", "keys": [{ "key": "+" }, { "key": "=" }] },
+      { "command": "zoomOut", "keys": [{ "key": "-" }] },
+      { "command": "reset", "keys": [{ "key": "0" }] }
+    ],
+    "status": [{ "id": "level", "location": "controller.header", "tooltip": "The slide is zoomed on every screen. Click to reset." }],
+    "settings": {
+      "maxScale": {
+        "type": "number",
+        "default": 4,
+        "minimum": 2,
+        "maximum": 8,
+        "description": "The largest zoom, as a multiple of the slide's size."
+      },
+      "step": {
+        "type": "number",
+        "default": 1.5,
+        "minimum": 1.1,
+        "maximum": 3,
+        "description": "How much one press of the zoom-in or zoom-out key changes the zoom."
+      }
+    }
+  }
+}

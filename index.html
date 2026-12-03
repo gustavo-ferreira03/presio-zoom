@@ -1,0 +1,288 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  html.zoomed, html.zoomed body { background: #fff; }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; display: none; }
+  html.zoomed canvas { display: block; }
+  html.armed { cursor: zoom-in; }
+  html.armed.zoomed { cursor: grab; }
+  html.dragging, html.armed.dragging { cursor: grabbing; }
+</style>
+</head>
+<body>
+<canvas id="page"></canvas>
+
+<script>
+  // Zoom for Presio. One file, run on two surfaces:
+  //  - background (the presenter's device, hidden): handles the commands (the
+  //    header button and the keys) and shows the zoom level in the header.
+  //  - slide (a layer over the page, on the presenter's current slide and on
+  //    every viewer): draws the zoomed part of the page from the PDF itself.
+  //    On the presenter's device it also takes the mouse while zoom is on.
+  //
+  // The view is { slide, scale, x, y }: the slide it belongs to, the zoom and
+  // the top-left corner of what is on screen, as fractions of the page. The
+  // presenter's frames send it as a "view" message; every other frame of the
+  // plugin, on every device, applies it.
+
+  const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@6.4.299/build/";
+  const FIT = { scale: 1, x: 0, y: 0 };
+
+  function maxScale() {
+    const m = Number(presio.settings.get("maxScale"));
+    return m >= 2 ? m : 4;
+  }
+
+  // Keep the scale in range and the view inside the page.
+  function clamp(view) {
+    const scale = Math.min(maxScale(), Math.max(1, view.scale));
+    if (scale <= 1.001) return { ...FIT, slide: view.slide };
+    const span = 1 / scale;
+    return {
+      slide: view.slide,
+      scale,
+      x: Math.min(1 - span, Math.max(0, view.x)),
+      y: Math.min(1 - span, Math.max(0, view.y)),
+    };
+  }
+
+  // Zoom by `factor`, keeping the page point at (fx, fy) of the screen still.
+  function zoomAt(view, factor, fx, fy) {
+    const scale = Math.min(maxScale(), Math.max(1, view.scale * factor));
+    const px = view.x + fx / view.scale;
+    const py = view.y + fy / view.scale;
+    return clamp({ slide: view.slide, scale, x: px - fx / scale, y: py - fy / scale });
+  }
+
+  // A view only counts on the slide it was made on.
+  function current(view) {
+    return view && view.slide === presio.slide.current && view.scale > 1 ? view : { ...FIT, slide: presio.slide.current };
+  }
+
+  let sendTimer = 0;
+  // Stream the view while it moves, then keep the last one for devices that
+  // join later (and for this page after a reload).
+  function publish(view) {
+    presio.messages.send("view", view, { volatile: true });
+    clearTimeout(sendTimer);
+    sendTimer = setTimeout(() => presio.messages.send("view", view, { retain: "deck" }), 150);
+  }
+
+  if (presio.surface === "background") background();
+  else if (presio.surface === "slide") slide();
+
+  function background() {
+    let view = current(null);
+    let armed = false;
+
+    function render() {
+      const zoomed = view.scale > 1;
+      presio.ui.setButton("toggle", { active: armed || zoomed });
+      presio.ui.setStatus("level", zoomed ? { text: "Zoom " + view.scale.toFixed(1) + "×", icon: "eye", command: "reset" } : null);
+    }
+
+    function set(next) {
+      view = next;
+      publish(view);
+      render();
+    }
+
+    function setArmed(value) {
+      armed = value;
+      presio.messages.send("armed", { armed }, { retain: true });
+      render();
+    }
+
+    function step() {
+      const s = Number(presio.settings.get("step"));
+      return s > 1 ? s : 1.5;
+    }
+
+    presio.commands.register("toggle", () => {
+      // Turning it off also goes back to the whole slide.
+      if (armed || view.scale > 1) {
+        setArmed(false);
+        set({ ...FIT, slide: presio.slide.current });
+      } else setArmed(true);
+    });
+    presio.commands.register("zoomIn", () => set(zoomAt(current(view), step(), 0.5, 0.5)));
+    presio.commands.register("zoomOut", () => set(zoomAt(current(view), 1 / step(), 0.5, 0.5)));
+    presio.commands.register("reset", () => set({ ...FIT, slide: presio.slide.current }));
+
+    presio.messages.onMessage(({ type, payload, from }) => {
+      if (from !== "presenter" || !payload) return;
+      if (type === "view") view = current(payload);
+      else if (type === "armed") armed = !!payload.armed;
+      render();
+    });
+    // A new slide starts unzoomed, here and on every screen.
+    presio.slide.onChange(() => {
+      if (view.scale > 1) set({ ...FIT, slide: presio.slide.current });
+      else view = current(view);
+    });
+    render();
+  }
+
+  function slide() {
+    const root = document.documentElement;
+    const canvas = document.getElementById("page");
+    const presenter = presio.role === "presenter";
+    let view = current(null);
+    let armed = false;
+    let drawn = null;       // the view the canvas holds
+    let doc = null;         // the PDF, loaded on the first zoom
+    let loading = null;
+    let renderTask = null;
+    let renderTimer = 0;
+    let generation = 0;
+
+    async function pdf() {
+      if (doc) return doc;
+      if (!loading) {
+        loading = (async () => {
+          const [lib, bytes] = await Promise.all([import(PDFJS + "pdf.min.mjs"), presio.deck.bytes()]);
+          lib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.mjs";
+          doc = await lib.getDocument({ data: bytes }).promise;
+          return doc;
+        })();
+        loading.catch(() => { loading = null; });
+      }
+      return loading;
+    }
+
+    // Draw the part of the page the view shows, at the screen's resolution.
+    async function draw(target) {
+      const mine = ++generation;
+      const d = await pdf();
+      const page = await d.getPage(target.slide);
+      if (mine !== generation) return;
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(1, Math.round(window.innerWidth * ratio));
+      const height = Math.max(1, Math.round(window.innerHeight * ratio));
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: (width / base.width) * target.scale });
+      const buffer = document.createElement("canvas");
+      buffer.width = width;
+      buffer.height = height;
+      if (renderTask) renderTask.cancel();
+      renderTask = page.render({
+        canvasContext: buffer.getContext("2d"),
+        canvas: buffer,
+        viewport,
+        transform: [1, 0, 0, 1, -target.x * viewport.width, -target.y * viewport.height],
+        background: "#ffffff",
+      });
+      try {
+        await renderTask.promise;
+      } catch {
+        return; // cancelled by a newer draw
+      }
+      if (mine !== generation) return;
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext("2d").drawImage(buffer, 0, 0);
+      drawn = target;
+      place();
+    }
+
+    // Until the sharp draw arrives, stretch what the canvas holds to the view.
+    function place() {
+      if (!drawn || drawn.slide !== view.slide) {
+        canvas.style.transform = "";
+        return;
+      }
+      const k = view.scale / drawn.scale;
+      const dx = (drawn.x - view.x) * view.scale * window.innerWidth;
+      const dy = (drawn.y - view.y) * view.scale * window.innerHeight;
+      canvas.style.transform = "translate(" + dx + "px," + dy + "px) scale(" + k + ")";
+    }
+
+    function apply() {
+      const zoomed = view.scale > 1;
+      root.classList.toggle("zoomed", zoomed && !!drawn && drawn.slide === view.slide);
+      root.classList.toggle("armed", presenter && armed);
+      if (presenter) presio.ui.setInteractive(armed || zoomed);
+      clearTimeout(renderTimer);
+      if (!zoomed) {
+        generation++;
+        drawn = null;
+        return;
+      }
+      place();
+      // The first draw of a zoom goes at once; later ones wait for the view to settle.
+      const target = view;
+      const run = () => draw(target).then(() => {
+        if (view.scale > 1) root.classList.add("zoomed");
+      }).catch(() => {});
+      if (!drawn) run();
+      else renderTimer = setTimeout(run, 120);
+    }
+
+    function set(next) {
+      view = next;
+      publish(view);
+      apply();
+    }
+
+    presio.messages.onMessage(({ type, payload, from }) => {
+      if (from !== "presenter" || !payload) return;
+      if (type === "view") {
+        view = current(payload);
+        apply();
+      } else if (type === "armed") {
+        armed = !!payload.armed;
+        apply();
+      }
+    });
+    presio.slide.onChange(() => {
+      view = current(view);
+      apply();
+    });
+    window.addEventListener("resize", () => {
+      if (view.scale > 1) apply();
+    });
+
+    if (presenter) {
+      let drag = null;
+      window.addEventListener("wheel", (e) => {
+        if (!armed && view.scale <= 1) return;
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
+        set(zoomAt(current(view), factor, e.clientX / window.innerWidth, e.clientY / window.innerHeight));
+      }, { passive: false });
+      window.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || view.scale <= 1) return;
+        drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+        root.classList.add("dragging");
+        try { canvas.setPointerCapture(e.pointerId); } catch {}
+        e.preventDefault();
+      });
+      window.addEventListener("pointermove", (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dx = (e.clientX - drag.x) / window.innerWidth / view.scale;
+        const dy = (e.clientY - drag.y) / window.innerHeight / view.scale;
+        drag.x = e.clientX;
+        drag.y = e.clientY;
+        set(clamp({ ...view, x: view.x - dx, y: view.y - dy }));
+      });
+      const end = (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        drag = null;
+        root.classList.remove("dragging");
+      };
+      window.addEventListener("pointerup", end);
+      window.addEventListener("pointercancel", end);
+      window.addEventListener("dblclick", (e) => {
+        e.preventDefault();
+        set(view.scale > 1 ? { ...FIT, slide: presio.slide.current } : zoomAt(current(view), 2, e.clientX / window.innerWidth, e.clientY / window.innerHeight));
+      });
+    }
+
+    apply();
+  }
+</script>
+</body>
+</html>
