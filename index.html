@@ -5,7 +5,7 @@
 <style>
   html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
   html.zoomed, html.zoomed body { background: #fff; }
-  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; display: none; }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; display: none; will-change: transform; }
   html.zoomed canvas { display: block; }
   html.armed { cursor: zoom-in; }
   html.armed.zoomed { cursor: grab; }
@@ -13,6 +13,7 @@
 </style>
 </head>
 <body>
+<canvas id="base"></canvas>
 <canvas id="page"></canvas>
 
 <script>
@@ -128,16 +129,16 @@
 
   function slide() {
     const root = document.documentElement;
+    const base = document.getElementById("base");
     const canvas = document.getElementById("page");
     const presenter = presio.role === "presenter";
     let view = current(null);
     let armed = false;
-    let drawn = null;       // the view the canvas holds
-    let doc = null;         // the PDF, loaded on the first zoom
+    let baseSlide = 0;      // the slide the whole-page canvas holds
+    let drawn = null;       // the view the sharp canvas holds
+    let doc = null;         // the PDF, loaded when zoom is turned on
     let loading = null;
-    let renderTask = null;
-    let renderTimer = 0;
-    let generation = 0;
+    let busy = false;
 
     async function pdf() {
       if (doc) return doc;
@@ -153,72 +154,109 @@
       return loading;
     }
 
-    // Draw the part of the page the view shows, at the screen's resolution.
-    async function draw(target) {
-      const mine = ++generation;
-      const d = await pdf();
-      const page = await d.getPage(target.slide);
-      if (mine !== generation) return;
+    function screen() {
       const ratio = window.devicePixelRatio || 1;
-      const width = Math.max(1, Math.round(window.innerWidth * ratio));
-      const height = Math.max(1, Math.round(window.innerHeight * ratio));
-      const base = page.getViewport({ scale: 1 });
-      const viewport = page.getViewport({ scale: (width / base.width) * target.scale });
+      return {
+        width: Math.max(1, Math.round(window.innerWidth * ratio)),
+        height: Math.max(1, Math.round(window.innerHeight * ratio)),
+      };
+    }
+
+    // Render the part of the page that `target` shows into a new canvas.
+    async function render(page, target, width, height) {
+      const one = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: (width / one.width) * target.scale });
       const buffer = document.createElement("canvas");
       buffer.width = width;
       buffer.height = height;
-      if (renderTask) renderTask.cancel();
-      renderTask = page.render({
+      await page.render({
         canvasContext: buffer.getContext("2d"),
         canvas: buffer,
         viewport,
         transform: [1, 0, 0, 1, -target.x * viewport.width, -target.y * viewport.height],
         background: "#ffffff",
-      });
-      try {
-        await renderTask.promise;
-      } catch {
-        return; // cancelled by a newer draw
-      }
-      if (mine !== generation) return;
-      canvas.width = width;
-      canvas.height = height;
-      canvas.getContext("2d").drawImage(buffer, 0, 0);
-      drawn = target;
-      place();
+      }).promise;
+      return buffer;
     }
 
-    // Until the sharp draw arrives, stretch what the canvas holds to the view.
+    function copy(to, from) {
+      to.width = from.width;
+      to.height = from.height;
+      to.getContext("2d").drawImage(from, 0, 0);
+    }
+
+    function same(a, b, size) {
+      return a && a.slide === b.slide && a.scale === b.scale && a.x === b.x && a.y === b.y && a.width === size.width && a.height === size.height;
+    }
+
+    // Two layers. The whole page, drawn once per slide, is moved and stretched
+    // with the view on every frame, so there is always something on screen.
+    // Over it, the sharp canvas holds the last view that was drawn at full
+    // resolution, stretched to the current view until the next draw lands.
     function place() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      base.style.transform = "translate(" + -view.x * view.scale * w + "px," + -view.y * view.scale * h + "px) scale(" + view.scale + ")";
       if (!drawn || drawn.slide !== view.slide) {
-        canvas.style.transform = "";
+        canvas.style.visibility = "hidden";
         return;
       }
       const k = view.scale / drawn.scale;
-      const dx = (drawn.x - view.x) * view.scale * window.innerWidth;
-      const dy = (drawn.y - view.y) * view.scale * window.innerHeight;
+      const dx = (drawn.x - view.x) * view.scale * w;
+      const dy = (drawn.y - view.y) * view.scale * h;
       canvas.style.transform = "translate(" + dx + "px," + dy + "px) scale(" + k + ")";
+      canvas.style.visibility = "visible";
+    }
+
+    function show() {
+      root.classList.toggle("zoomed", view.scale > 1 && baseSlide === view.slide);
+    }
+
+    // Draw until the canvases match the view. One draw at a time: while the
+    // view keeps moving, each draw starts from the newest view as soon as the
+    // one before it ends.
+    async function pump() {
+      if (busy) return;
+      busy = true;
+      try {
+        while (view.scale > 1 || armed) {
+          const target = view;
+          const size = screen();
+          const page = await (await pdf()).getPage(target.slide);
+          if (baseSlide !== target.slide) {
+            // Twice the screen's resolution, up to about 8 megapixels.
+            const k = Math.max(1, Math.min(2, Math.sqrt(8e6 / (size.width * size.height))));
+            const whole = await render(page, { scale: 1, x: 0, y: 0 }, Math.round(size.width * k), Math.round(size.height * k));
+            if (presio.slide.current !== target.slide) continue;
+            copy(base, whole);
+            baseSlide = target.slide;
+            drawn = null;
+            place();
+            show();
+            continue;
+          }
+          if (target.scale <= 1 || same(drawn, target, size)) break;
+          const buffer = await render(page, target, size.width, size.height);
+          if (view.slide !== target.slide || view.scale <= 1) continue;
+          copy(canvas, buffer);
+          drawn = { ...target, ...size };
+          place();
+        }
+      } catch {
+        // Leave what is on screen; the next change of view tries again.
+      } finally {
+        busy = false;
+      }
     }
 
     function apply() {
       const zoomed = view.scale > 1;
-      root.classList.toggle("zoomed", zoomed && !!drawn && drawn.slide === view.slide);
       root.classList.toggle("armed", presenter && armed);
       if (presenter) presio.ui.setInteractive(armed || zoomed);
-      clearTimeout(renderTimer);
-      if (!zoomed) {
-        generation++;
-        drawn = null;
-        return;
-      }
+      if (!zoomed) drawn = null;
       place();
-      // The first draw of a zoom goes at once; later ones wait for the view to settle.
-      const target = view;
-      const run = () => draw(target).then(() => {
-        if (view.scale > 1) root.classList.add("zoomed");
-      }).catch(() => {});
-      if (!drawn) run();
-      else renderTimer = setTimeout(run, 120);
+      show();
+      pump();
     }
 
     function set(next) {
@@ -241,9 +279,7 @@
       view = current(view);
       apply();
     });
-    window.addEventListener("resize", () => {
-      if (view.scale > 1) apply();
-    });
+    window.addEventListener("resize", apply);
 
     if (presenter) {
       let drag = null;

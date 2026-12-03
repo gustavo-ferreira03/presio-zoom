@@ -3,7 +3,7 @@
   "presio": 1,
   "name": "zoom",
   "displayName": "Zoom",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "gustavo-ferreira03",
   "description": "Zoom into the current slide with the mouse wheel or the keyboard, and pan by dragging. Every viewer screen follows the presenter's zoom.",
   "main": "index.html",
